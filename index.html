@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="shared/icon.svg" type="image/svg+xml">
+<title>SKP Neurodiversity Training</title>
+<meta name="description" content="Online neurodiversity training for organisations and parent carers, by Simon Preston.">
+<link rel="stylesheet" href="shared/style.css?v=20261231-1">
+<script src="shared/theme.js?v=20261231-1"></script>
+<script src="shared/update.js?v=20261231-1"></script>
+<script src="shared/config.js?v=20261231-1"></script>
+<script src="shared/api.js?v=20261231-1"></script>
+<script src="shared/courses.js?v=20261231-1"></script>
+<script src="courses/index.js?v=20261231-1"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<main id="main">
+  <div class="brand"><span class="mark" aria-hidden="true">SKP</span><span class="words">SKP Neurodiversity Training<small>Learning together, at your own pace</small></span></div>
+
+  <div class="card">
+    <h1>Welcome</h1>
+    <p class="lead">Online training for school and organisation staff, and for parent carers. Work through each course in your own time, check your understanding as you go, and get feedback from your trainer.</p>
+    <div class="row" id="who"></div>
+  </div>
+
+  <h2>Courses</h2>
+  <div id="courses"><p class="muted">Loading…</p></div>
+
+  <div class="card">
+    <h2>How it works</h2>
+    <ul>
+      <li>Your trainer gives you a personal link. The first time you open it, you choose a password and a PIN.</li>
+      <li>Each module has an introduction, the key ideas, a reading or video, then a short check.</li>
+      <li>Quick questions are marked straight away. Your trainer reads your written answers and sends you feedback.</li>
+      <li>When your trainer marks the course complete, you can download your CPD certificate.</li>
+    </ul>
+  </div>
+
+  <footer class="site">
+    <p>Courses © Simon Preston. <span id="partner"></span></p>
+    <p><a href="privacy/">Privacy</a> · <a href="me/">Sign in</a> · <a href="trainer/">Trainer</a></p>
+  </footer>
+</main>
+<script>
+(async function () {
+  const { esc, learner } = SKPND, cfg = window.SKPND_CONFIG || {};
+  document.getElementById("partner").textContent = cfg.PARTNER ? `Delivered in partnership with ${cfg.PARTNER}.` : "";
+  const s = learner();
+  document.getElementById("who").innerHTML = s
+    ? `<a class="button primary" href="me/">Go to my page</a><span class="muted">Signed in as ${esc(s.name)}</span>`
+    : `<a class="button primary" href="me/">Sign in</a><span class="muted">Use the personal link from your trainer, or your name, password and PIN.</span>`;
+  const list = await SKPND.loadAll();
+  document.getElementById("courses").innerHTML = list.length
+    ? list.map((c) => `<div class="card"><h3>${esc(c.title)}</h3><p>${c.summary || ""}</p>
+        <p class="muted small">${c.modules.length} module${c.modules.length === 1 ? "" : "s"}${c.cpdHours ? ` · ${c.cpdHours} CPD hour${c.cpdHours == 1 ? "" : "s"}` : ""}${c.audience ? ` · ${esc(c.audience)}` : ""}</p>
+        <a class="button" href="course/?c=${encodeURIComponent(c.id)}">Open the course</a></div>`).join("")
+    : `<div class="card"><p>Courses are coming soon.</p></div>`;
+})();
+</script>
+</body>
+</html>

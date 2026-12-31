@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../shared/icon.svg" type="image/svg+xml">
+<title>Course · SKP Neurodiversity Training</title>
+<link rel="stylesheet" href="../shared/style.css?v=20261231-1">
+<script src="../shared/config.js?v=20261231-1"></script>
+<script src="../shared/gate.js?v=20261231-1"></script>
+<script src="../shared/theme.js?v=20261231-1"></script>
+<script src="../shared/update.js?v=20261231-1"></script>
+<script src="../shared/api.js?v=20261231-1"></script>
+<script src="../shared/courses.js?v=20261231-1"></script>
+<script src="../shared/activities.js?v=20261231-1"></script>
+<script src="../shared/ask.js?v=20261231-1"></script>
+<script src="../courses/index.js?v=20261231-1"></script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<main>
+  <div class="row no-print"><a class="home-link" href="../"><span class="mark" aria-hidden="true">SKP</span>All courses</a><a class="home-link" href="../me/">My page</a></div>
+  <div id="app"><p class="muted">Loading…</p></div>
+</main>
+<script>
+(async function () {
+  "use strict";
+  const { esc, learner, post } = SKPND;
+  const p = new URLSearchParams(location.search), cid = p.get("c") || "", aid = p.get("a") || "";
+  const app = document.getElementById("app");
+  const c = await SKPND.loadCourse(cid);
+  if (!c) { app.innerHTML = `<div class="card"><p>Sorry, that course couldn't be found.</p><a class="button" href="../">All courses</a></div>`; return; }
+  document.title = `${c.title} · SKP Neurodiversity Training`;
+  const s = learner();
+  let me = null; try { me = JSON.parse(localStorage.getItem("skpnd-me-cache") || "null"); } catch (e) {}
+  function draw() {
+    const latest = SKPND.latest(me && me.answers), comps = (me && me.completions) || [];
+    const mods = c.modules.map((m, i) => {
+      const done = s && SKPND.isComplete(comps, s.lid, c.id, m.id);
+      const outs = m.outcomes.map((o) => `<li>${s ? SKPND.ragDot(SKPND.outcomeRag(m, o.id, latest, c.id)) : "•"}<span>${o.text}</span></li>`).join("");
+      return `<div class="card"><div class="spread"><h2 style="margin:0">${i + 1}. ${esc(m.title)}</h2>${done ? `<span class="chip done">✓ Marked complete</span>` : ""}</div>
+        <ul class="outcomes" style="margin-top:10px">${outs}</ul>
+        <a class="button primary" href="../module/?c=${encodeURIComponent(c.id)}&m=${encodeURIComponent(m.id)}${aid ? "&a=" + encodeURIComponent(aid) : ""}">Open module</a></div>`;
+    }).join("");
+    app.innerHTML = `<h1>${esc(c.title)}</h1><p class="lead">${c.summary || ""}</p>
+      <p class="muted small">${c.modules.length} module${c.modules.length === 1 ? "" : "s"}${c.cpdHours ? ` · ${c.cpdHours} CPD hour${c.cpdHours == 1 ? "" : "s"}` : ""}</p>
+      ${s ? `<div class="key" style="margin-bottom:12px">${["green", "amber", "red", "none"].map((r) => `<span>${SKPND.ragDot(r)}${SKPND.RAG_LABEL[r]}</span>`).join("")}</div>` : ""}
+      ${mods || `<div class="card"><p class="muted">Modules are coming soon.</p></div>`}
+      <div class="row no-print"><button type="button" id="ask">🙋 Ask the trainer</button></div>`;
+    app.querySelector("#ask").onclick = () => SKPND.askTrainer({ course: c.id });
+  }
+  draw();
+  if (s) { SKPND.flushPending(); const r = await post({ action: "me", learnerId: s.lid, token: s.token }); if (r.ok) { me = r; try { localStorage.setItem("skpnd-me-cache", JSON.stringify(r)); } catch (e) {} draw(); } }
+})();
+</script>
+</body>
+</html>

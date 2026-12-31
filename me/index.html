@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../shared/icon.svg" type="image/svg+xml">
+<title>My page · SKP Neurodiversity Training</title>
+<link rel="stylesheet" href="../shared/style.css?v=20261231-1">
+<script src="../shared/theme.js?v=20261231-1"></script>
+<script src="../shared/update.js?v=20261231-1"></script>
+<script src="../shared/config.js?v=20261231-1"></script>
+<script src="../shared/api.js?v=20261231-1"></script>
+<script src="../shared/courses.js?v=20261231-1"></script>
+<script src="../shared/activities.js?v=20261231-1"></script>
+<script src="../shared/certificate.js?v=20261231-1"></script>
+<script src="../shared/ask.js?v=20261231-1"></script>
+<script src="../courses/index.js?v=20261231-1"></script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<main>
+  <a class="home-link" href="../"><span class="mark" aria-hidden="true">SKP</span>All courses</a>
+  <div id="app" aria-live="polite"><p class="muted">Loading…</p></div>
+  <footer class="site"><p><a href="../privacy/">Privacy</a></p></footer>
+</main>
+<script>
+(function () {
+  "use strict";
+  const { post, message, learner, saveLearner, signOut, esc, fmtDate } = SKPND;
+  const app = document.getElementById("app");
+  const params = new URLSearchParams(location.search);
+  const linkId = params.get("s") || "";
+  const next = params.get("next") || "";
+  const CACHE = "skpnd-me-cache";
+  const safeNext = () => (next && next.startsWith("/") && !next.startsWith("//") ? next : "");
+  const go = () => { const n = safeNext(); if (n) location.replace(n); else { history.replaceState(null, "", location.pathname); dashboard(); } };
+  const pinOk = (p) => /^\d{4,6}$/.test(p);
+
+  function form(html, onSubmit) {
+    app.innerHTML = `<form class="card" novalidate>${html}<p class="error" role="alert" id="msg"></p></form>`;
+    const f = app.querySelector("form"), msg = f.querySelector("#msg");
+    f.onsubmit = async (e) => {
+      e.preventDefault(); msg.textContent = "";
+      const b = f.querySelector("button[type=submit]"); b.disabled = true;
+      try { const err = await onSubmit(f); if (err) msg.textContent = err; } finally { b.disabled = false; }
+    };
+    const first = f.querySelector("input"); if (first) first.focus();
+    return f;
+  }
+  const remember = `<label class="check"><input type="checkbox" name="remember" checked> Remember me on this device (untick on a shared computer)</label>`;
+
+  // ---------- Personal link: first visit (set up) or PIN ----------
+  async function personal() {
+    const st = await post({ action: "status", learnerId: linkId });
+    if (!st.ok) { app.innerHTML = `<div class="card"><h1>Sign in</h1><p class="error">${esc(message(st))}</p><p><a href="./">Sign in with your name, password and PIN</a></p></div>`; return; }
+    if (!st.hasPin) {
+      form(`<h1>Welcome, ${esc(st.name)}</h1>
+        <p>This is your own page for SKP Neurodiversity Training. Choose a password and a PIN, so only you can open it.</p>
+        <label class="field">Password (at least 6 characters)<input type="password" name="pw" autocomplete="new-password"></label>
+        <label class="field">Password again<input type="password" name="pw2" autocomplete="new-password"></label>
+        <label class="field">PIN (4 to 6 numbers)<input type="password" name="pin" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+        <label class="field">PIN again<input type="password" name="pin2" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+        <p class="muted small">Next time, you can sign in with this link and your PIN, or on any device with your first name (${esc(st.name)}), password and PIN.</p>
+        ${remember}<button type="submit" class="primary">Set up my page</button>`, async (f) => {
+        const pw = f.pw.value, pin = f.pin.value.trim();
+        if (pw.length < 6) return message({ error: "bad-password" });
+        if (pw !== f.pw2.value) return "The two passwords don't match.";
+        if (!pinOk(pin)) return message({ error: "bad-pin" });
+        if (pin !== f.pin2.value.trim()) return "The two PINs don't match.";
+        const r = await post({ action: "setup", learnerId: linkId, password: pw, pin, remember: f.remember.checked });
+        if (!r.ok) return message(r);
+        saveLearner({ lid: linkId, token: r.token, name: r.name, mustChange: "" }, f.remember.checked); go();
+      });
+      return;
+    }
+    form(`<h1>Hello, ${esc(st.name)}</h1>
+      <label class="field">Your PIN<input type="password" name="pin" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+      ${remember}<button type="submit" class="primary">Sign in</button>
+      <p class="muted small" style="margin-top:12px">Forgotten your PIN? Ask your trainer to reset it.</p>`, async (f) => {
+      const r = await post({ action: "login", learnerId: linkId, pin: f.pin.value.trim(), remember: f.remember.checked });
+      if (!r.ok) return message(r);
+      saveLearner({ lid: linkId, token: r.token, name: r.name, mustChange: r.mustChange || "" }, f.remember.checked);
+      r.mustChange ? change(r.mustChange) : go();
+    });
+  }
+
+  // ---------- Sign in with name, password and PIN ----------
+  function signIn(note) {
+    form(`<h1>Sign in</h1>${note ? `<p class="notice">${esc(note)}</p>` : ""}
+      <label class="field">First name<input type="text" name="name" autocomplete="username" autocapitalize="words"></label>
+      <label class="field">Password<input type="password" name="pw" autocomplete="current-password"></label>
+      <label class="field">PIN<input type="password" name="pin" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+      ${remember}<button type="submit" class="primary">Sign in</button>
+      <p class="muted small" style="margin-top:12px">First time? Open the personal link your trainer sent you.</p>`, async (f) => {
+      const r = await post({ action: "loginName", name: f.name.value.trim(), password: f.pw.value, pin: f.pin.value.trim(), remember: f.remember.checked });
+      if (!r.ok) return message(r);
+      saveLearner({ lid: r.learnerId, token: r.token, name: r.name, mustChange: r.mustChange || "" }, f.remember.checked);
+      r.mustChange ? change(r.mustChange) : go();
+    });
+  }
+
+  // ---------- After a temporary sign-in: choose your own ----------
+  function change(what) {
+    const s = learner(), keep = !!localStorage.getItem("skpnd-learner");
+    const done = (m) => { s.mustChange = m || ""; saveLearner(s, keep); m ? change(m) : go(); };
+    if (what === "password" || what === "both") {
+      form(`<h1>Choose your own password</h1><p>You signed in with a temporary password. Please choose your own now.</p>
+        <label class="field">New password (at least 6 characters)<input type="password" name="pw" autocomplete="new-password"></label>
+        <label class="field">New password again<input type="password" name="pw2" autocomplete="new-password"></label>
+        <button type="submit" class="primary">Save my password</button>`, async (f) => {
+        if (f.pw.value.length < 6) return message({ error: "bad-password" });
+        if (f.pw.value !== f.pw2.value) return "The two passwords don't match.";
+        const r = await post({ action: "setPassword", learnerId: s.lid, token: s.token, password: f.pw.value });
+        if (!r.ok) return message(r);
+        done(r.mustChange);
+      });
+    } else {
+      form(`<h1>Choose your own PIN</h1><p>Please choose your own PIN now (4 to 6 numbers).</p>
+        <label class="field">New PIN<input type="password" name="pin" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+        <label class="field">New PIN again<input type="password" name="pin2" inputmode="numeric" autocomplete="off" maxlength="6"></label>
+        <button type="submit" class="primary">Save my PIN</button>`, async (f) => {
+        const pin = f.pin.value.trim();
+        if (!pinOk(pin)) return message({ error: "bad-pin" });
+        if (pin !== f.pin2.value.trim()) return "The two PINs don't match.";
+        const r = await post({ action: "changePin", learnerId: s.lid, token: s.token, pin });
+        if (!r.ok) return message(r);
+        done(r.mustChange);
+      });
+    }
+  }
+
+  // ---------- My page ----------
+  let data = null;
+  async function dashboard() {
+    const s = learner();
+    if (!s) return signIn();
+    if (s.mustChange) return change(s.mustChange);
+    // Show the last saved copy straight away, then update it.
+    try { const c = JSON.parse(localStorage.getItem(CACHE) || "null"); if (c && c.learner && c.learner.id === s.lid) { data = c; await draw(true); } } catch (e) {}
+    const r = await post({ action: "me", learnerId: s.lid, token: s.token });
+    if (!r.ok) {
+      if (r.error === "signed-out") { signOut(); return signIn(message(r)); }
+      if (!data) app.innerHTML = `<div class="card"><p class="error">${esc(message(r))}</p><button type="button" onclick="location.reload()">Try again</button></div>`;
+      return;
+    }
+    data = r;
+    try { localStorage.setItem(CACHE, JSON.stringify(r)); } catch (e) {}
+    await draw(false);
+  }
+
+  async function draw(fromCache) {
+    const s = learner(), d = data, lid = s.lid;
+    const ids = new Set([...d.assignments.map((a) => a.course), ...d.answers.map((a) => a.course), ...d.completions.map((c) => c.course)]);
+    const courses = (await Promise.all([...ids].map(SKPND.loadCourse))).filter(Boolean);
+    const latest = SKPND.latest(d.answers);
+    const today = new Date().toISOString().slice(0, 10);
+    const done = (course, mod) => SKPND.isComplete(d.completions, lid, course, mod);
+    const title = (cid, mid) => { const c = SKPND.getCourse(cid); if (!c) return esc(cid); const m = mid && SKPND.getModule(c, mid); return esc(c.title) + (m ? ` · ${esc(m.title)}` : ""); };
+
+    const assignments = d.assignments.slice().sort((a, b) => String(a.due || "9999").localeCompare(String(b.due || "9999"))).map((a) => {
+      const complete = done(a.course, a.module || "*");
+      const late = !complete && a.due && a.due < today;
+      const href = a.module ? `../module/?c=${encodeURIComponent(a.course)}&m=${encodeURIComponent(a.module)}&a=${encodeURIComponent(a.id)}` : `../course/?c=${encodeURIComponent(a.course)}&a=${encodeURIComponent(a.id)}`;
+      return `<li class="spread"><div><strong>${title(a.course, a.module)}</strong><br>
+        <span class="chip ${complete ? "done" : late ? "late" : ""}">${complete ? "✓ Complete" : a.due ? (late ? "Overdue: was due " : "Due ") + fmtDate(a.due) : "No due date"}</span>
+        ${a.note ? `<p class="muted small" style="margin:6px 0 0">${esc(a.note)}</p>` : ""}</div>
+        ${complete ? "" : `<a class="button small primary" href="${href}">Start</a>`}</li>`;
+    }).join("");
+
+    const courseCards = courses.map((c) => {
+      const certificate = done(c.id, "*");
+      const mods = c.modules.map((m) => {
+        const outs = m.outcomes.map((o) => `<li>${SKPND.ragDot(SKPND.outcomeRag(m, o.id, latest, c.id))}<span>${o.text}</span></li>`).join("");
+        const waiting = m.activities.filter((x) => { const a = latest[`${c.id}|${m.id}|${x.id}`]; return a && a.status === "waiting"; }).length;
+        const status = done(c.id, m.id) ? `<span class="chip done">✓ Marked complete</span>` : waiting ? `<span class="chip info">Waiting for feedback (${waiting})</span>` : "";
+        return `<div style="margin-top:14px"><div class="spread"><h3 style="margin:0"><a href="../module/?c=${encodeURIComponent(c.id)}&m=${encodeURIComponent(m.id)}">${esc(m.title)}</a></h3>${status}</div><ul class="outcomes">${outs}</ul></div>`;
+      }).join("");
+      return `<div class="card"><h2>${esc(c.title)}</h2>${mods}
+        ${certificate ? `<div class="good" style="margin-top:14px"><strong>🎓 Course complete.</strong> Your CPD certificate is ready.<div class="row" style="margin-top:8px"><button type="button" class="primary" data-cert="${esc(c.id)}">Download my certificate</button></div></div>` : ""}</div>`;
+    }).join("");
+
+    const fb = d.answers.filter((a) => a.status === "marked" && a.feedback).sort((a, b) => String(b.marked).localeCompare(String(a.marked))).map((a) => {
+      const c = SKPND.getCourse(a.course), m = c && SKPND.getModule(c, a.module), act = m && m.activities.find((x) => x.id === a.activity);
+      return `<li><div class="spread"><strong>${title(a.course, a.module)}</strong>${SKPND.ragDot(SKPND.answerRag(a))}</div>
+        ${act ? `<p class="small muted" style="margin:4px 0">${act.prompt || ""}</p>` : ""}
+        <details><summary>Your answer</summary>${SKPND.describeAnswer(act, a.answer)}</details>
+        <div class="feedback sent"><strong>Feedback:</strong> ${esc(a.feedback).replace(/\n/g, "<br>")}</div><p class="muted small">${fmtDate(a.marked)}</p></li>`;
+    }).join("");
+
+    const qs = d.questions.slice().sort((a, b) => String(b.asked).localeCompare(String(a.asked))).map((q) =>
+      `<li><p style="margin:0"><strong>You asked</strong> <span class="muted small">${fmtDate(q.asked)}</span></p><p>${esc(q.question).replace(/\n/g, "<br>")}</p>
+       ${q.reply ? `<div class="feedback sent"><strong>Reply:</strong> ${esc(q.reply).replace(/\n/g, "<br>")}</div>` : `<p class="muted small">Waiting for a reply.</p>`}</li>`).join("");
+
+    app.innerHTML = `<div class="spread"><h1 style="margin:0">Hello, ${esc(d.learner.name)}</h1>
+        <div class="row"><button type="button" class="small" id="ask">🙋 Ask the trainer</button><button type="button" class="small" id="out">Sign out</button></div></div>
+      ${fromCache ? `<p class="updating">Updating…</p>` : `<p></p>`}
+      <div class="card"><h2>📌 What to do</h2>${assignments ? `<ul class="list">${assignments}</ul>` : `<p class="muted">Nothing set yet. You can still open any course from the <a href="../">home page</a>.</p>`}</div>
+      ${courseCards ? `<h2>📈 My progress</h2><div class="key" style="margin-bottom:10px">${["green", "amber", "red", "none"].map((r) => `<span>${SKPND.ragDot(r)}${SKPND.RAG_LABEL[r]}</span>`).join("")}</div>${courseCards}` : ""}
+      <div class="card"><h2>💬 Feedback from your trainer</h2>${fb ? `<ul class="list">${fb}</ul>` : `<p class="muted">No feedback yet. When your trainer marks a written answer, it will appear here.</p>`}</div>
+      <div class="card"><h2>🙋 My questions</h2>${qs ? `<ul class="list">${qs}</ul>` : `<p class="muted">You haven't asked anything yet.</p>`}</div>`;
+    app.querySelector("#out").onclick = () => { signOut(); signIn(); };
+    app.querySelector("#ask").onclick = () => SKPND.askTrainer({ onSent: dashboard });
+    app.querySelectorAll("[data-cert]").forEach((b) => (b.onclick = () => certificate(b.dataset.cert)));
+  }
+
+  // ---------- Certificates: the learner types their preferred name; it's printed, never saved ----------
+  function certificate(cid) {
+    const c = SKPND.getCourse(cid), comp = data.completions.find((x) => x.course === cid && x.module === "*");
+    if (!c || !comp) return;
+    let dlg = document.getElementById("cert-dialog");
+    if (!dlg) { dlg = document.createElement("dialog"); dlg.id = "cert-dialog"; dlg.setAttribute("aria-labelledby", "cert-title"); document.body.appendChild(dlg); }
+    dlg.innerHTML = `<form method="dialog"><h2 id="cert-title">🎓 Your certificate</h2>
+      <p>Type the name you'd like on your certificate. It goes on the PDF only: it isn't sent anywhere or saved.</p>
+      <label class="field">Name for the certificate<input type="text" name="n" autocomplete="name" value="${esc(data.learner.name)}"></label>
+      <p class="error" role="alert" id="cert-msg"></p>
+      <div class="row"><button type="submit" class="primary" value="go">Download PDF</button><button type="button" id="cert-cancel">Cancel</button></div></form>`;
+    const f = dlg.querySelector("form");
+    dlg.querySelector("#cert-cancel").onclick = () => dlg.close();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const name = f.n.value.trim().slice(0, 80);
+      if (!name) { dlg.querySelector("#cert-msg").textContent = "Please type a name."; return; }
+      const cfg = window.SKPND_CONFIG || {};
+      const ref = await SKPND.certificateRef(learner().lid, cid, comp.completed);
+      const blob = SKPND.makeCertificate({ name, course: c.title, hours: c.cpdHours, completed: fmtDate(comp.completed), ref, trainer: cfg.TRAINER, partner: cfg.PARTNER });
+      SKPND.downloadFile(blob, `CPD certificate - ${c.title}.pdf`.replace(/[\\/:*?"<>|]/g, ""));
+      f.n.value = ""; dlg.close();
+    };
+    dlg.showModal(); f.n.select();
+  }
+
+  if (linkId) {
+    const s = learner();
+    // Already signed in as this learner on this device: straight to the page.
+    if (s && s.lid === linkId && !s.mustChange) go(); else personal();
+  } else dashboard();
+})();
+</script>
+</body>
+</html>

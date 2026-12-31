@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../shared/icon.svg" type="image/svg+xml">
+<title>Module · SKP Neurodiversity Training</title>
+<link rel="stylesheet" href="../shared/style.css?v=20261231-1">
+<script src="../shared/config.js?v=20261231-1"></script>
+<script src="../shared/gate.js?v=20261231-1"></script>
+<script src="../shared/theme.js?v=20261231-1"></script>
+<script src="../shared/update.js?v=20261231-1"></script>
+<script src="../shared/api.js?v=20261231-1"></script>
+<script src="../shared/courses.js?v=20261231-1"></script>
+<script src="../shared/activities.js?v=20261231-1"></script>
+<script src="../shared/ask.js?v=20261231-1"></script>
+<script src="../courses/index.js?v=20261231-1"></script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<main>
+  <div class="row no-print" id="nav"></div>
+  <div id="app"><p class="muted">Loading…</p></div>
+</main>
+<script>
+(async function () {
+  "use strict";
+  const { esc, learner, post, fmtDate } = SKPND;
+  const p = new URLSearchParams(location.search), cid = p.get("c") || "", mid = p.get("m") || "", aid = p.get("a") || "";
+  const app = document.getElementById("app");
+  const c = await SKPND.loadCourse(cid), m = SKPND.getModule(c, mid);
+  if (!c || !m) { app.innerHTML = `<div class="card"><p>Sorry, that module couldn't be found.</p><a class="button" href="../">All courses</a></div>`; return; }
+  document.title = `${m.title} · SKP Neurodiversity Training`;
+  document.getElementById("nav").innerHTML = `<a class="home-link" href="../course/?c=${encodeURIComponent(c.id)}${aid ? "&a=" + encodeURIComponent(aid) : ""}"><span class="mark" aria-hidden="true">SKP</span>${esc(c.title)}</a><a class="home-link" href="../me/">My page</a>`;
+  const s = learner();
+  SKPND.flushPending();
+  let me = null; try { me = JSON.parse(localStorage.getItem("skpnd-me-cache") || "null"); } catch (e) {}
+  // Feedback after each question, or at the end: chosen per assignment.
+  const assignment = me && aid ? (me.assignments || []).find((a) => a.id === aid) : null;
+  const mode = assignment && assignment.feedback === "end" ? "end" : "each";
+  const linkOut = (u, t) => `<a class="button small" href="${esc(u)}" target="_blank" rel="noopener">${t} <span class="sr">(opens in a new tab)</span>↗</a>`;
+
+  function overview() {
+    const r = m.resource;
+    const videos = (m.videos || []).filter((v) => v && v.url);
+    app.innerHTML = `<p class="muted small" style="margin:0">${esc(c.title)}</p><h1>${esc(m.title)}</h1>
+      <div class="card"><h2>Introduction</h2>${m.intro || ""}
+        ${m.outcomes.length ? `<h3>By the end of this module</h3><ul class="outcomes">${m.outcomes.map((o) => `<li>•<span>${o.text}</span></li>`).join("")}</ul>` : ""}</div>
+      ${m.keyIdeas.length ? `<div class="card"><h2>Key ideas</h2><ul>${m.keyIdeas.map((k) => `<li>${k}</li>`).join("")}</ul></div>` : ""}
+      ${r ? `<div class="card"><h2>${r.type === "video" ? "🎬 Watch" : "📖 Read"}: ${esc(r.title || "")}</h2>${r.text ? `<p>${r.text}</p>` : ""}${r.body || ""}
+        ${r.url ? `<p>${linkOut(r.url, r.type === "video" ? "Watch the video" : "Open the reading")}</p>` : ""}</div>` : ""}
+      ${videos.length ? `<div class="card"><h2>🎬 More videos</h2><ul class="list">${videos.map((v) => `<li class="spread"><span>${esc(v.title || v.url)}</span>${linkOut(v.url, "Watch")}</li>`).join("")}</ul></div>` : ""}
+      <div class="card"><h2>✅ Check your understanding</h2>
+        <p>${m.activities.length} short activit${m.activities.length === 1 ? "y" : "ies"}. ${mode === "end" ? "You'll see how you did at the end." : "You'll see how you did after each question."} Written answers go to your trainer for feedback.</p>
+        ${!s ? `<p class="notice">Preview: you're not signed in as a learner, so answers won't be saved.</p>` : ""}
+        <div class="row"><button type="button" class="primary" id="start" ${m.activities.length ? "" : "disabled"}>Start the check</button></div></div>
+      <div class="row no-print"><a class="button" href="../crib/?c=${encodeURIComponent(c.id)}&m=${encodeURIComponent(m.id)}">🖨 Crib sheet</a><button type="button" id="ask">🙋 Ask the trainer</button></div>`;
+    app.querySelector("#start").onclick = () => check();
+    app.querySelector("#ask").onclick = () => SKPND.askTrainer({ course: c.id, module: m.id });
+  }
+
+  // ---------- The check: one activity at a time ----------
+  function check() {
+    const acts = m.activities, answers = [], results = [];
+    let i = 0;
+    const show = () => {
+      const act = acts[i], auto = SKPND.AUTO.includes(act.type), written = SKPND.MARKED.includes(act.type);
+      app.innerHTML = `<p class="muted small" style="margin:0">${esc(m.title)}</p>
+        <div class="progress"><span>Activity ${i + 1} of ${acts.length}</span><span>${act.type === "confidence" ? (act.phase === "after" ? "Confidence: after" : "Confidence: before") : ""}</span></div>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="${acts.length}" aria-valuenow="${i}"><div style="width:${(100 * i) / acts.length}%"></div></div>
+        <div class="card"><div id="act"></div><div id="fb" aria-live="polite"></div><p class="error" role="alert" id="msg"></p>
+          <div class="row"><button type="button" class="primary" id="go">${auto && mode === "each" ? "Check my answer" : i === acts.length - 1 ? "Finish" : "Next"}</button></div></div>
+        <div class="row no-print"><button type="button" class="small" id="ask">🙋 Ask the trainer</button></div>`;
+      app.querySelector("#ask").onclick = () => SKPND.askTrainer({ course: c.id, module: m.id });
+      const ui = SKPND.renderActivity(act, app.querySelector("#act"), { learnerId: s && s.lid, course: c.id, module: m.id, outcomes: m.outcomes });
+      const go = app.querySelector("#go"), msg = app.querySelector("#msg");
+      let checked = false;
+      go.onclick = () => {
+        msg.textContent = "";
+        if (checked) return advance();
+        const prob = ui.problem(); if (prob) { msg.textContent = prob; return; }
+        const answer = ui.get(), result = ui.mark();
+        answers[i] = { course: c.id, module: m.id, activity: act.id, type: act.type, outcome: act.outcome || "", answer, auto: result || "", assignmentId: aid };
+        results[i] = result;
+        if (auto && mode === "each") {
+          checked = true;
+          app.querySelector("#fb").innerHTML = feedbackHtml(act, result);
+          app.querySelectorAll("#act input, #act select, #act button").forEach((x) => (x.disabled = true));
+          go.textContent = i === acts.length - 1 ? "Finish" : "Next";
+          go.focus();
+          return;
+        }
+        if (written && mode === "each") { checked = true; app.querySelector("#fb").innerHTML = `<div class="feedback sent">Thank you. This goes to your trainer, who will send you feedback.</div>`; go.textContent = i === acts.length - 1 ? "Finish" : "Next"; go.focus(); return; }
+        advance();
+      };
+      window.scrollTo(0, 0);
+      const first = app.querySelector("#act input, #act select, #act textarea, #act button"); if (first) first.focus({ preventScroll: true });
+    };
+    const advance = () => { i++; i < acts.length ? show() : finish(answers, results); };
+    show();
+  }
+  function feedbackHtml(act, result) {
+    const right = result === "right";
+    return `<div class="feedback ${right ? "right" : "wrong"}"><p><strong>${right ? "✓ That's right." : "Not quite."}</strong></p>
+      ${!right && SKPND.rightAnswer(act) ? `<p>The answer:</p>${SKPND.rightAnswer(act)}` : ""}${act.explain ? `<p>${act.explain}</p>` : ""}</div>`;
+  }
+
+  async function finish(answers, results) {
+    app.innerHTML = `<div class="card"><p>Saving your answers…</p></div>`;
+    let saved = { ok: true, preview: !s };
+    if (s) saved = await SKPND.sendAnswers(answers.filter(Boolean));
+    if (saved.ok && s) { const r = await post({ action: "me", learnerId: s.lid, token: s.token }); if (r.ok) { me = r; try { localStorage.setItem("skpnd-me-cache", JSON.stringify(r)); } catch (e) {} } }
+    const latest = SKPND.latest((me && me.answers) || []);
+    const autoActs = m.activities.map((a, k) => ({ a, k })).filter((x) => SKPND.AUTO.includes(x.a.type));
+    const right = autoActs.filter((x) => results[x.k] === "right").length;
+    const written = m.activities.filter((a) => SKPND.MARKED.includes(a.type)).length;
+    const summary = mode === "end" ? autoActs.map((x) => `<div><p class="question" style="font-size:1rem">${x.a.prompt}</p>${feedbackHtml(x.a, results[x.k])}</div>`).join("") : "";
+    app.innerHTML = `<h1>Check finished</h1>
+      ${!saved.ok ? `<div class="bad">${saved.queued ? "You seem to be offline. Your answers are kept on this device and will be sent next time you open the site." : esc(SKPND.message(saved))}</div>` : saved.preview ? `<div class="notice">Preview only: answers weren't saved.</div>` : `<div class="good">✓ Your answers are saved.</div>`}
+      <div class="card">${autoActs.length ? `<p><strong>Quick questions: ${right} of ${autoActs.length} right.</strong></p>` : ""}
+        ${written ? `<p>${written} written answer${written === 1 ? "" : "s"} sent to your trainer. You'll see the feedback on your page.</p>` : ""}
+        <p class="muted small">Your trainer marks the module complete once they've read your answers.</p>${summary}</div>
+      ${s && me ? `<div class="card"><h2>Your progress in this module</h2><ul class="outcomes">${m.outcomes.map((o) => `<li>${SKPND.ragDot(SKPND.outcomeRag(m, o.id, latest, c.id))}<span>${o.text}</span></li>`).join("")}</ul>
+        <div class="key">${["green", "amber", "red", "none"].map((r) => `<span>${SKPND.ragDot(r)}${SKPND.RAG_LABEL[r]}</span>`).join("")}</div></div>` : ""}
+      <div class="row"><a class="button primary" href="../me/">My page</a><button type="button" id="again">Try the check again</button><a class="button" href="../course/?c=${encodeURIComponent(c.id)}">Back to the course</a><button type="button" id="ask">🙋 Ask the trainer</button></div>`;
+    app.querySelector("#again").onclick = () => check();
+    app.querySelector("#ask").onclick = () => SKPND.askTrainer({ course: c.id, module: m.id });
+  }
+
+  overview();
+})();
+</script>
+</body>
+</html>

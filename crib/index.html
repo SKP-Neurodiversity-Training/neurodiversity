@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../shared/icon.svg" type="image/svg+xml">
+<title>Crib sheet · SKP Neurodiversity Training</title>
+<link rel="stylesheet" href="../shared/style.css?v=20261231-1">
+<script src="../shared/config.js?v=20261231-1"></script>
+<script src="../shared/gate.js?v=20261231-1"></script>
+<script src="../shared/theme.js?v=20261231-1"></script>
+<script src="../shared/update.js?v=20261231-1"></script>
+<script src="../shared/api.js?v=20261231-1"></script>
+<script src="../shared/courses.js?v=20261231-1"></script>
+<script src="../courses/index.js?v=20261231-1"></script>
+<style>
+  .crib h1 { margin-bottom: .2em; }
+  .crib ul { padding-left: 1.2em; }
+  .crib li { margin-bottom: 6px; }
+  @media print { .crib .card { border: 1px solid #ccc; } main { padding: 0; } @page { margin: 14mm; } }
+</style>
+</head>
+<body>
+<main class="crib">
+  <div class="row no-print" id="nav"></div>
+  <div id="app"><p class="muted">Loading…</p></div>
+</main>
+<script>
+(async function () {
+  const { esc } = SKPND, p = new URLSearchParams(location.search);
+  const c = await SKPND.loadCourse(p.get("c") || ""), m = SKPND.getModule(c, p.get("m") || ""), app = document.getElementById("app");
+  if (!c || !m) { app.innerHTML = `<div class="card"><p>Sorry, that crib sheet couldn't be found.</p></div>`; return; }
+  document.title = `Crib sheet: ${m.title}`;
+  document.getElementById("nav").innerHTML = `<a class="home-link" href="../module/?c=${encodeURIComponent(c.id)}&m=${encodeURIComponent(m.id)}"><span class="mark" aria-hidden="true">SKP</span>Back to the module</a><button type="button" class="primary" onclick="print()">🖨 Print</button>`;
+  const points = (m.crib && m.crib.length ? m.crib : m.keyIdeas) || [];
+  const terms = m.activities.filter((a) => a.type === "match").flatMap((a) => a.pairs || []);
+  app.innerHTML = `<div class="brand"><span class="mark" aria-hidden="true">SKP</span><span class="words">SKP Neurodiversity Training<small>Crib sheet</small></span></div>
+    <h1>${esc(m.title)}</h1><p class="muted">${esc(c.title)}</p>
+    ${m.outcomes.length ? `<div class="card"><h2>I can…</h2><ul>${m.outcomes.map((o) => `<li>${o.text}</li>`).join("")}</ul></div>` : ""}
+    <div class="card"><h2>Key points</h2><ul>${points.map((k) => `<li>${k}</li>`).join("")}</ul></div>
+    ${terms.length ? `<div class="card"><h2>Words and meanings</h2><ul>${terms.map((t) => `<li><strong>${t[0]}</strong>: ${t[1]}</li>`).join("")}</ul></div>` : ""}
+    <p class="muted small">© Simon Preston · SKP Neurodiversity Training</p>`;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="icon" href="../shared/icon.svg" type="image/svg+xml">
+<title>Trainer portal · SKP Neurodiversity Training</title>
+<link rel="stylesheet" href="../shared/style.css?v=20261231-1">
+<script src="../shared/theme.js?v=20261231-1"></script>
+<script src="../shared/update.js?v=20261231-1"></script>
+<script src="../shared/config.js?v=20261231-1"></script>
+<script src="../shared/api.js?v=20261231-1"></script>
+<script src="../shared/courses.js?v=20261231-1"></script>
+<script src="../shared/activities.js?v=20261231-1"></script>
+<script src="../shared/certificate.js?v=20261231-1"></script>
+<script src="../courses/index.js?v=20261231-1"></script>
+<style>
+  .stat { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .stat button { text-align: left; border-color: var(--line); }
+  .stat strong { display: block; font-size: 1.8rem; color: var(--orange); }
+  .mark-box { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .marks { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .marks label { border: 2px solid var(--line); border-radius: 999px; padding: 4px 12px; cursor: pointer; font-weight: 700; }
+  .marks label:has(input:checked) { border-color: var(--blue); background: #eef7fd; }
+  [data-theme="dark"] .marks label:has(input:checked) { background: #15324f; }
+  .marks input { accent-color: var(--blue); }
+  .due-soon { color: #8a4b00; font-weight: 700; }
+  .overdue { color: var(--bad); font-weight: 700; }
+  td .row { gap: 6px; }
+  .pick { max-height: 220px; overflow: auto; border: 2px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 6px 0 14px; }
+  .pick .check { margin-bottom: 6px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 16px; }
+</style>
+</head>
+<body>
+<main class="wide">
+  <div class="row"><a class="home-link" href="../"><span class="mark" aria-hidden="true">SKP</span>Site home</a><span class="updating" id="updated" aria-live="polite" style="margin-bottom:16px"></span></div>
+  <div id="app"><p class="muted">Loading…</p></div>
+</main>
+<script>
+(function () {
+  "use strict";
+  const { post, esc, fmtDate, trainerKey, setTrainerKey, message } = SKPND;
+  const cfg = window.SKPND_CONFIG || {};
+  const app = document.getElementById("app"), updatedEl = document.getElementById("updated");
+  const CACHE = "skpnd-portal-cache";
+  const MONTHS = Number(cfg.RETENTION_MONTHS) || 6;
+  const today = () => new Date().toISOString().slice(0, 10);
+  const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem("skpnd-portal-" + k) || ""; localStorage.setItem("skpnd-portal-" + k, v); } catch (e) { return ""; } };
+  let D = null, tab = pref("tab") || "overview", group = pref("group") || "all", busy = 0;
+  const ui = { learner: "", showArchived: false, assignFilter: pref("assign-filter") || "open", confirm: "" };
+
+  // ---------- signing in, and opening instantly from the saved copy ----------
+  function signIn(note) {
+    app.innerHTML = `<form class="card" style="max-width:480px"><h1>Trainer portal</h1>${note ? `<p class="error">${esc(note)}</p>` : ""}
+      ${cfg.API_URL ? "" : `<p class="notice">The site isn't connected to the Google Apps Script yet. Put its web app address in shared/config.js (see README).</p>`}
+      <label class="field">Trainer password<input type="password" name="pw" autocomplete="current-password"></label>
+      <p class="muted small">Stays signed in on this device until you sign out. Only use this on your own iPad or laptop.</p>
+      <button type="submit" class="primary">Sign in</button></form>`;
+    const f = app.querySelector("form"); f.pw.focus();
+    f.onsubmit = async (e) => { e.preventDefault(); const b = f.querySelector("button"); b.disabled = true; const r = await post({ action: "data", key: f.pw.value }); b.disabled = false;
+      if (!r.ok) return signIn(message(r));
+      setTrainerKey(f.pw.value); save(r); D = r; render(); };
+  }
+  function save(r) { try { localStorage.setItem(CACHE, JSON.stringify(r)); localStorage.setItem(CACHE + "-at", String(Date.now())); } catch (e) {} }
+  function stamp(text) { updatedEl.textContent = text || ""; }
+  async function refresh() {
+    const key = trainerKey(); if (!key) return signIn();
+    stamp("Updating…");
+    const r = await post({ action: "data", key });
+    if (!r.ok) {
+      if (r.error === "wrong-password" || r.error === "trainer-locked") { setTrainerKey(""); try { localStorage.removeItem(CACHE); } catch (e) {} return signIn(message(r)); }
+      const at = Number(localStorage.getItem(CACHE + "-at")) || 0;
+      stamp(`Couldn't update (${message(r)})${at ? ` · showing your saved copy from ${new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : ""}`);
+      return;
+    }
+    D = r; save(r); render();
+    stamp(`Updated ${new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`);
+  }
+  async function act(body, after) {
+    busy++;
+    const r = await post({ ...body, key: trainerKey() });
+    busy--;
+    if (!r.ok) { alert(message(r)); return r; }
+    if (after) after(r);
+    await refresh();
+    return r;
+  }
+
+  // ---------- helpers ----------
+  const L = (id) => D.learners.find((l) => l.id === id);
+  const nameOf = (id) => { const l = L(id); return l ? esc(l.name) : "(deleted)"; };
+  const orgs = () => [...new Set(D.learners.filter((l) => l.group === "organisation" && l.organisation).map((l) => l.organisation))].sort();
+  const groupLabel = (l) => (l.group === "parent" ? "Parent carer" : esc(l.organisation || "Organisation"));
+  const inGroup = (l) => !!l && (group === "all" || (group === "parent" ? l.group === "parent" : group === "org:" ? l.group === "organisation" && !l.organisation : l.group === "organisation" && "org:" + l.organisation === group));
+  const courseTitle = (cid, mid) => { const c = SKPND.getCourse(cid); if (!c) return esc(cid); const m = mid && mid !== "*" ? SKPND.getModule(c, mid) : null; return esc(c.title) + (m ? ` · ${esc(m.title)}` : mid === "*" ? " (whole course)" : ""); };
+  const linkFor = (id) => new URL(`../me/?s=${encodeURIComponent(id)}`, location.href).href;
+  const signInUrl = () => new URL("../signin/", location.href).href;
+  function addMonths(iso, n) { const d = new Date(iso); d.setMonth(d.getMonth() + n); return d.toISOString().slice(0, 10); }
+  // Delete-by date: 6 months after the course ends (the date you set), or after their last activity if no end date is set.
+  function deleteBy(l) {
+    if (l.courseEnds) return { date: addMonths(l.courseEnds + "T12:00:00", MONTHS), from: "course end" };
+    const dates = [l.created, ...D.answers.filter((a) => a.learnerId === l.id).map((a) => a.submitted), ...D.completions.filter((c) => c.learnerId === l.id).map((c) => c.completed), ...D.assignments.filter((a) => a.learnerId === l.id).map((a) => a.due || a.created)].filter(Boolean).sort();
+    return { date: addMonths(dates[dates.length - 1] || new Date().toISOString(), MONTHS), from: "last activity" };
+  }
+  const daysTo = (iso) => Math.round((new Date(iso + "T12:00:00") - new Date(today() + "T12:00:00")) / 864e5);
+  const latestAll = () => SKPND.latest(D.answers);
+  function copy(text, btn) {
+    const done = () => { if (btn) { const t = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => (btn.textContent = t), 1500); } };
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => prompt("Copy this:", text)); else prompt("Copy this:", text);
+  }
+  const confirmBtn = (key, label, cls) => `<button type="button" class="small ${cls || "danger"}" data-confirm="${esc(key)}">${ui.confirm === key ? "Tap again to confirm" : label}</button>`;
+  function words() { const a = ["tiger", "cloud", "river", "maple", "comet", "otter", "lemon", "harbour", "pebble", "willow", "falcon", "meadow"]; const r = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n; return `${a[r(12)]}-${a[r(12)]}-${10 + r(90)}`; }
+  const pin4 = () => String(1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000));
+
+  // ---------- counts for the tabs ----------
+  function counts() {
+    const waiting = D.answers.filter((a) => a.status === "waiting" && inGroup(L(a.learnerId))).length;
+    const questions = D.questions.filter((q) => !q.reply && inGroup(L(q.learnerId))).length;
+    const due = D.learners.filter((l) => inGroup(l) && daysTo(deleteBy(l).date) <= 30).length;
+    const overdue = D.assignments.filter((a) => inGroup(L(a.learnerId)) && a.due && a.due < today() && !SKPND.isComplete(D.completions, a.learnerId, a.course, a.module || "*")).length;
+    return { waiting, questions, due, overdue };
+  }
+
+  function render() {
+    if (!D) return;
+    const n = counts();
+    const TABS = [["overview", "Overview"], ["learners", "Learners"], ["assignments", "Assignments", n.overdue], ["marking", "Waiting for feedback", n.waiting], ["questions", "Questions", n.questions], ["results", "Results"], ["deletion", "Delete by", n.due]];
+    const groups = [["all", "Everyone"], ["parent", "Parent carers"], ...orgs().map((o) => ["org:" + o, o])];
+    if (D.learners.some((l) => l.group === "organisation" && !l.organisation)) groups.push(["org:", "No organisation"]);
+    if (!groups.some((g) => g[0] === group)) group = "all";
+    const y = window.scrollY;
+    app.innerHTML = `<div class="spread"><h1 style="margin:0">Trainer portal</h1><button type="button" class="small" id="signout">Sign out</button></div>
+      <div class="filters" role="group" aria-label="Show learners in" style="margin-top:12px"><span class="muted small" style="align-self:center">Show:</span>
+        ${groups.map(([k, t]) => `<button type="button" data-group="${esc(k)}" aria-pressed="${k === group}">${esc(t)}</button>`).join("")}</div>
+      <div class="tabs" role="tablist">${TABS.map(([k, t, c]) => `<button type="button" role="tab" data-tab="${k}" aria-selected="${k === tab}">${t}${c ? `<span class="count">${c}</span>` : ""}</button>`).join("")}</div>
+      <div id="panel"></div>`;
+    app.querySelector("#signout").onclick = () => { setTrainerKey(""); try { localStorage.removeItem(CACHE); localStorage.removeItem(CACHE + "-at"); } catch (e) {} D = null; signIn(); };
+    app.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => { tab = b.dataset.tab; pref("tab", tab); ui.confirm = ""; render(); }));
+    app.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => { group = b.dataset.group; pref("group", group); render(); }));
+    const panel = app.querySelector("#panel");
+    ({ overview, learners, assignments, marking, questions, results, deletion }[tab] || overview)(panel, n);
+    panel.querySelectorAll("[data-confirm]").forEach((b) => b.addEventListener("click", (e) => {
+      if (ui.confirm !== b.dataset.confirm) { e.stopImmediatePropagation(); ui.confirm = b.dataset.confirm; render(); setTimeout(() => { if (ui.confirm === b.dataset.confirm) { ui.confirm = ""; render(); } }, 6000); }
+    }, true));
+    window.scrollTo(0, y);
+  }
+
+  // ---------- Overview ----------
+  function overview(p, n) {
+    const ls = D.learners.filter((l) => inGroup(l) && !l.archived);
+    const card = (k, num, t) => `<button type="button" data-go="${k}"><strong>${num}</strong>${t}</button>`;
+    p.innerHTML = `<div class="stat">${card("learners", ls.length, "active learners")}${card("marking", n.waiting, "answers waiting for feedback")}${card("questions", n.questions, "questions to answer")}${card("assignments", n.overdue, "overdue assignments")}${card("deletion", n.due, "learners due for deletion within 30 days")}</div>
+      <div class="card"><h2>Courses on the site</h2>${SKPND.listCourses().length ? `<ul>${SKPND.listCourses().map((id) => `<li>${courseTitle(id)}</li>`).join("")}</ul>` : `<p class="muted">No courses yet. Add one with courses/_template.js (see README).</p>`}</div>`;
+    p.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => { tab = b.dataset.go; pref("tab", tab); render(); }));
+  }
+
+  // ---------- Learners ----------
+  function learners(p) {
+    const list = D.learners.filter((l) => inGroup(l) && (ui.showArchived || !l.archived)).sort((a, b) => a.name.localeCompare(b.name));
+    const archivedCount = D.learners.filter((l) => inGroup(l) && l.archived).length;
+    p.innerHTML = `<form class="card" id="add"><h2>Add a learner</h2>
+        <p class="muted small">First name or nickname only, no surnames. Names must be different, because learners sign in with their name (use "Sam T" for a second Sam).</p>
+        <div class="grid2"><label class="field">First name<input type="text" name="name" maxlength="40" autocomplete="off"></label>
+        <label class="field">Taking part as<select name="group"><option value="organisation">Staff of an organisation</option><option value="parent">Parent carer</option></select></label>
+        <label class="field" id="orgf">Organisation<input type="text" name="org" maxlength="80" list="orglist" autocomplete="off"><datalist id="orglist">${orgs().map((o) => `<option value="${esc(o)}">`).join("")}</datalist></label></div>
+        <p class="error" role="alert" id="addmsg"></p><button type="submit" class="primary">Add and make their link</button><div id="newlink"></div></form>
+      <div class="card"><div class="spread"><h2 style="margin:0">Learners (${list.length})</h2>${archivedCount ? `<label class="check" style="margin:0"><input type="checkbox" id="arch" ${ui.showArchived ? "checked" : ""}> Show archived (${archivedCount})</label>` : ""}</div>
+      ${list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Name</th><th>Group</th><th>Sign-in</th><th>Added</th><th>Actions</th></tr></thead><tbody>${list.map((l) => `<tr>
+        <td><strong>${esc(l.name)}</strong>${l.archived ? ` <span class="chip">Archived</span>` : ""}</td><td>${groupLabel(l)}</td>
+        <td>${l.temp ? "Temporary sign-in" : l.hasPin ? "Set up ✓" : "Not set up yet"}</td><td>${fmtDate(l.created)}</td>
+        <td><div class="row"><button type="button" class="small" data-copy="${l.id}">Copy link</button><button type="button" class="small" data-temp="${l.id}">🔑 Temporary sign-in</button><button type="button" class="small" data-edit="${l.id}">Edit</button>
+          ${confirmBtn("reset:" + l.id, "Reset password & PIN", "")}
+          ${l.archived ? `<button type="button" class="small" data-restore="${l.id}">Restore</button>` : `<button type="button" class="small" data-archive="${l.id}">Archive</button>`}
+          ${confirmBtn("del:" + l.id, "Delete all data")}</div></td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">No learners in this group yet.</p>`}</div>
+      <div id="extra"></div>`;
+    const f = p.querySelector("#add"), orgf = p.querySelector("#orgf");
+    const showOrg = () => (orgf.hidden = f.group.value === "parent");
+    f.group.onchange = showOrg;
+    if (group === "parent") f.group.value = "parent"; else if (group.startsWith("org:")) f.org.value = group.slice(4);
+    showOrg();
+    f.onsubmit = async (e) => {
+      e.preventDefault(); const msg = p.querySelector("#addmsg"); msg.textContent = "";
+      const name = f.name.value.trim(); if (!name) { msg.textContent = "Please type a first name."; return; }
+      if (/\s\S{3,}$/.test(name) && !confirm("That looks like it might include a surname. We only keep first names or nicknames. Add it anyway?")) return;
+      const r = await post({ action: "addLearner", key: trainerKey(), name, group: f.group.value, organisation: f.org.value.trim() });
+      if (!r.ok) { msg.textContent = message(r); return; }
+      await refresh();
+      const box = app.querySelector("#newlink");
+      if (box) { box.innerHTML = `<div class="good" style="margin-top:12px"><p><strong>${esc(r.name)}</strong> is added. Send them their personal link:</p><p style="word-break:break-all">${esc(linkFor(r.id))}</p><button type="button" class="small primary" id="cp">Copy link</button></div>`; box.querySelector("#cp").onclick = (ev) => copy(linkFor(r.id), ev.target); }
+    };
+    const arch = p.querySelector("#arch"); if (arch) arch.onchange = () => { ui.showArchived = arch.checked; render(); };
+    p.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => copy(linkFor(b.dataset.copy), b)));
+    p.querySelectorAll("[data-archive]").forEach((b) => (b.onclick = () => act({ action: "archiveLearner", learnerId: b.dataset.archive })));
+    p.querySelectorAll("[data-restore]").forEach((b) => (b.onclick = () => act({ action: "archiveLearner", learnerId: b.dataset.restore, archive: false })));
+    p.querySelectorAll('[data-confirm^="reset:"]').forEach((b) => (b.onclick = () => { ui.confirm = ""; act({ action: "resetSignIn", learnerId: b.dataset.confirm.slice(6) }); }));
+    p.querySelectorAll('[data-confirm^="del:"]').forEach((b) => (b.onclick = () => { ui.confirm = ""; act({ action: "deleteLearner", learnerId: b.dataset.confirm.slice(4) }); }));
+    p.querySelectorAll("[data-temp]").forEach((b) => (b.onclick = () => tempSignIn(b.dataset.temp)));
+    p.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => editLearner(b.dataset.edit)));
+  }
+  function dialog(html) {
+    let d = document.getElementById("portal-dialog");
+    if (!d) { d = document.createElement("dialog"); d.id = "portal-dialog"; document.body.appendChild(d); }
+    d.innerHTML = html; d.showModal(); return d;
+  }
+  function tempSignIn(id) {
+    const l = L(id);
+    const d = dialog(`<h2>🔑 Temporary sign-in for ${esc(l.name)}</h2><p>Makes a temporary password${l.hasPin ? "" : " and PIN"} for the sign-in page. ${esc(l.name)} chooses their own straight away. It stops working after 14 days.</p>
+      ${l.hasPin ? `<label class="check"><input type="checkbox" id="np"> Also give a temporary PIN (if they've forgotten theirs)</label>` : ""}
+      <div class="row"><button type="button" class="primary" id="mk">Make it</button><button type="button" id="cl">Cancel</button></div><div id="out"></div>`);
+    d.querySelector("#cl").onclick = () => d.close();
+    d.querySelector("#mk").onclick = async () => {
+      const pw = words(), pin = pin4(), newPin = !l.hasPin || (d.querySelector("#np") && d.querySelector("#np").checked);
+      const r = await post({ action: "setTemp", key: trainerKey(), learnerId: id, password: pw, pin, newPin });
+      if (!r.ok) { d.querySelector("#out").innerHTML = `<p class="error">${esc(message(r))}</p>`; return; }
+      const text = `Your temporary sign-in for SKP Neurodiversity Training:\n${signInUrl()}\nFirst name: ${l.name}\nPassword: ${pw}${r.newPin ? `\nPIN: ${pin}` : ""}\nYou'll choose your own password${r.newPin ? " and PIN" : ""} straight away. This works for 14 days.`;
+      d.querySelector("#out").innerHTML = `<p style="margin-top:12px">Copy this and send it:</p><pre class="written" style="white-space:pre-wrap">${esc(text)}</pre><div class="row"><button type="button" class="primary" id="cp">Copy message</button><button type="button" id="dn">Done</button></div>`;
+      d.querySelector("#mk").disabled = true;
+      d.querySelector("#cp").onclick = (e) => copy(text, e.target);
+      d.querySelector("#dn").onclick = () => { d.close(); refresh(); };
+    };
+  }
+  function editLearner(id) {
+    const l = L(id);
+    const d = dialog(`<form><h2>Edit ${esc(l.name)}</h2>
+      <label class="field">First name<input type="text" name="name" maxlength="40" value="${esc(l.name)}"></label>
+      <label class="field">Taking part as<select name="group"><option value="organisation" ${l.group !== "parent" ? "selected" : ""}>Staff of an organisation</option><option value="parent" ${l.group === "parent" ? "selected" : ""}>Parent carer</option></select></label>
+      <label class="field" id="eo">Organisation<input type="text" name="org" maxlength="80" list="orglist2" value="${esc(l.organisation)}"><datalist id="orglist2">${orgs().map((o) => `<option value="${esc(o)}">`).join("")}</datalist></label>
+      <label class="field">Course ends (for the delete-by reminder)<input type="date" name="ends" value="${esc(l.courseEnds)}"></label>
+      <p class="muted small">Leave blank to count ${MONTHS} months from their last activity.</p>
+      <p class="error" role="alert" id="em"></p><div class="row"><button type="submit" class="primary">Save</button><button type="button" id="ec">Cancel</button></div></form>`);
+    const f = d.querySelector("form"), eo = d.querySelector("#eo"), sh = () => (eo.hidden = f.group.value === "parent");
+    f.group.onchange = sh; sh();
+    d.querySelector("#ec").onclick = () => d.close();
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const r = await post({ action: "updateLearner", key: trainerKey(), learnerId: id, name: f.name.value.trim(), group: f.group.value, organisation: f.org.value.trim(), courseEnds: f.ends.value });
+      if (!r.ok) { d.querySelector("#em").textContent = message(r); return; }
+      d.close(); refresh();
+    };
+  }
+
+  // ---------- Assignments ----------
+  function assignmentStatus(a) {
+    if (SKPND.isComplete(D.completions, a.learnerId, a.course, a.module || "*")) return { k: "done", html: `<span class="chip done">✓ Complete</span>` };
+    if (a.due && a.due < today()) return { k: "overdue", html: `<span class="overdue">Overdue (${fmtDate(a.due)})</span>` };
+    const started = D.answers.some((x) => x.learnerId === a.learnerId && x.course === a.course && (!a.module || x.module === a.module));
+    if (a.due && daysTo(a.due) <= 7) return { k: "soon", html: `<span class="due-soon">Due ${fmtDate(a.due)}</span>${started ? " · started" : ""}` };
+    return { k: "open", html: `${a.due ? "Due " + fmtDate(a.due) : "No due date"}${started ? " · started" : ""}` };
+  }
+  function assignments(p) {
+    const ls = D.learners.filter((l) => inGroup(l) && !l.archived).sort((a, b) => a.name.localeCompare(b.name));
+    const courses = SKPND.listCourses();
+    const all = D.assignments.filter((a) => inGroup(L(a.learnerId))).map((a) => ({ a, st: assignmentStatus(a) }));
+    const F = [["open", "Not complete"], ["overdue", "Overdue"], ["soon", "Due in 7 days"], ["done", "Complete"], ["all", "All"]];
+    const shown = all.filter((x) => ui.assignFilter === "all" || (ui.assignFilter === "open" ? x.st.k !== "done" : x.st.k === ui.assignFilter))
+      .sort((x, y) => String(x.a.due || "9999").localeCompare(String(y.a.due || "9999")));
+    p.innerHTML = `<form class="card" id="set"><h2>Set a course or module</h2>
+        ${courses.length ? "" : `<p class="notice">There are no courses on the site yet, so nothing can be set.</p>`}
+        <fieldset><legend>Learners</legend><div class="row"><button type="button" class="small" id="all">Tick everyone shown</button><button type="button" class="small" id="none">Untick all</button></div>
+          <div class="pick">${ls.map((l) => `<label class="check"><input type="checkbox" name="lid" value="${l.id}"> ${esc(l.name)} <span class="muted small">(${groupLabel(l)})</span></label>`).join("") || `<p class="muted">No learners in this group.</p>`}</div></fieldset>
+        <div class="grid2"><label class="field">Course<select name="course">${courses.map((c) => `<option value="${esc(c)}">${courseTitle(c)}</option>`).join("")}</select></label>
+          <label class="field">Module<select name="module"></select></label>
+          <label class="field">Due date (optional)<input type="date" name="due"></label>
+          <label class="field">Feedback on quick questions<select name="feedback"><option value="each">After each question</option><option value="end">At the end</option></select></label></div>
+        <label class="field">Note for the learner (optional)<input type="text" name="note" maxlength="300"></label>
+        <p class="error" role="alert" id="setmsg"></p><button type="submit" class="primary" ${courses.length ? "" : "disabled"}>Set it</button></form>
+      <div class="card"><h2>Assignments</h2><div class="filters" role="group" aria-label="Filter assignments">${F.map(([k, t]) => `<button type="button" data-af="${k}" aria-pressed="${k === ui.assignFilter}">${t} (${all.filter((x) => k === "all" || (k === "open" ? x.st.k !== "done" : x.st.k === k)).length})</button>`).join("")}</div>
+      ${shown.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Learner</th><th>Course or module</th><th>Status</th><th>Feedback</th><th></th></tr></thead><tbody>${shown.map(({ a, st }) => `<tr>
+        <td>${nameOf(a.learnerId)}</td><td>${courseTitle(a.course, a.module)}${a.note ? `<br><span class="muted small">${esc(a.note)}</span>` : ""}</td><td>${st.html}</td><td>${a.feedback === "end" ? "At the end" : "After each"}</td>
+        <td>${confirmBtn("asg:" + a.id, "Remove")}</td></tr>`).join("")}</tbody></table></div>` : `<p class="muted">Nothing here.</p>`}</div>`;
+    const f = p.querySelector("#set");
+    const mods = () => { const c = SKPND.getCourse(f.course.value); f.module.innerHTML = `<option value="">Whole course</option>` + (c ? c.modules.map((m) => `<option value="${esc(m.id)}">${esc(m.title)}</option>`).join("") : ""); };
+    if (f.course) { f.course.onchange = mods; mods(); }
+    p.querySelector("#all").onclick = () => p.querySelectorAll('[name="lid"]').forEach((x) => (x.checked = true));
+    p.querySelector("#none").onclick = () => p.querySelectorAll('[name="lid"]').forEach((x) => (x.checked = false));
+    f.onsubmit = (e) => {
+      e.preventDefault();
+      const ids = [...p.querySelectorAll('[name="lid"]:checked')].map((x) => x.value), msg = p.querySelector("#setmsg");
+      if (!ids.length) { msg.textContent = "Please tick at least one learner."; return; }
+      act({ action: "setAssignment", learnerIds: ids, course: f.course.value, module: f.module.value, due: f.due.value, feedback: f.feedback.value, note: f.note.value.trim() });
+    };
+    p.querySelectorAll("[data-af]").forEach((b) => (b.onclick = () => { ui.assignFilter = b.dataset.af; pref("assign-filter", ui.assignFilter); render(); }));
+    p.querySelectorAll('[data-confirm^="asg:"]').forEach((b) => (b.onclick = () => { ui.confirm = ""; act({ action: "deleteAssignment", assignmentId: b.dataset.confirm.slice(4) }); }));
+  }
+
+  // ---------- Waiting for feedback ----------
+  function marking(p) {
+    const list = D.answers.filter((a) => a.status === "waiting" && inGroup(L(a.learnerId))).sort((a, b) => String(a.submitted).localeCompare(String(b.submitted)));
+    // Modules a learner has worked on, with nothing left to mark, that aren't marked complete yet.
+    const ready = {};
+    D.answers.filter((a) => inGroup(L(a.learnerId))).forEach((a) => { ready[`${a.learnerId}|${a.course}|${a.module}`] = 1; });
+    const readyList = Object.keys(ready).map((k) => k.split("|")).filter(([lid, c, m]) => !SKPND.isComplete(D.completions, lid, c, m) && !D.answers.some((a) => a.learnerId === lid && a.course === c && a.module === m && a.status === "waiting"));
+    p.innerHTML = `<div class="card"><h2>Written answers waiting for feedback (${list.length})</h2>
+      ${list.length ? list.map((a) => {
+        const c = SKPND.getCourse(a.course), m = c && SKPND.getModule(c, a.module), x = m && m.activities.find((y) => y.id === a.activity);
+        return `<form class="mark-box" data-ans="${a.id}"><div class="spread"><strong>${nameOf(a.learnerId)}</strong><span class="muted small">${fmtDate(a.submitted)}</span></div>
+          <p class="muted small" style="margin:0">${courseTitle(a.course, a.module)}${x && x.outcome ? ` · ${esc((m.outcomes.find((o) => o.id === x.outcome) || {}).text || "")}` : ""}</p>
+          ${x && x.scenario ? `<div class="scenario"><strong>Scenario</strong><p>${x.scenario}</p></div>` : ""}<p class="question">${x ? x.prompt : esc(a.activity)}</p>
+          ${SKPND.describeAnswer(x, a.answer)}
+          <div class="marks" role="radiogroup" aria-label="Mark">${[["met", "Green: met"], ["partly", "Amber: partly"], ["not-yet", "Red: not yet"]].map(([k, t]) => `<label><input type="radio" name="mark" value="${k}"> ${t}</label>`).join("")}</div>
+          <label class="field">Feedback for ${nameOf(a.learnerId)}<textarea name="fb" rows="3"></textarea></label>
+          <button type="submit" class="primary small">Save mark and feedback</button></form>`;
+      }).join("") : `<p class="muted">Nothing waiting. 🎉</p>`}</div>
+      <div class="card"><h2>Ready to mark complete (${readyList.length})</h2><p class="muted small">Modules a learner has worked on, with every written answer marked. A module only counts as complete once you mark it here (or in Results).</p>
+      ${readyList.length ? `<ul class="list">${readyList.map(([lid, c, m]) => `<li class="spread"><span><strong>${nameOf(lid)}</strong> · ${courseTitle(c, m)}</span><span class="row"><button type="button" class="small" data-view="${lid}">View results</button><button type="button" class="small primary" data-done="${esc(lid + "|" + c + "|" + m)}">Mark module complete</button></span></li>`).join("")}</ul>` : `<p class="muted">Nothing ready.</p>`}</div>`;
+    p.querySelectorAll("form[data-ans]").forEach((f) => (f.onsubmit = (e) => {
+      e.preventDefault();
+      const mk = f.querySelector('[name="mark"]:checked'); if (!mk) { alert("Please choose a mark."); return; }
+      act({ action: "mark", answerId: f.dataset.ans, mark: mk.value, feedback: f.fb.value.trim() });
+    }));
+    p.querySelectorAll("[data-done]").forEach((b) => (b.onclick = () => { const [lid, c, m] = b.dataset.done.split("|"); act({ action: "complete", learnerId: lid, course: c, module: m }); }));
+    p.querySelectorAll("[data-view]").forEach((b) => (b.onclick = () => { ui.learner = b.dataset.view; tab = "results"; pref("tab", tab); render(); }));
+  }
+
+  // ---------- Questions ----------
+  function questions(p) {
+    const list = D.questions.filter((q) => inGroup(L(q.learnerId))).sort((a, b) => (!a.reply === !b.reply ? String(b.asked).localeCompare(String(a.asked)) : a.reply ? 1 : -1));
+    p.innerHTML = `<div class="card"><h2>Questions from learners</h2>${list.length ? list.map((q) => `<form class="mark-box" data-q="${q.id}">
+      <div class="spread"><strong>${nameOf(q.learnerId)}</strong><span class="muted small">${fmtDate(q.asked)}</span></div>
+      ${q.course ? `<p class="muted small" style="margin:0">${courseTitle(q.course, q.module)}</p>` : ""}<p class="written">${esc(q.question).replace(/\n/g, "<br>")}</p>
+      ${q.reply ? `<p><strong>Your reply</strong> <span class="muted small">${fmtDate(q.replied)}</span></p>` : ""}
+      <label class="field">${q.reply ? "Change your reply" : "Your reply"}<textarea name="reply" rows="3">${esc(q.reply)}</textarea></label>
+      <div class="row"><button type="submit" class="primary small">${q.reply ? "Update reply" : "Send reply"}</button>${confirmBtn("q:" + q.id, "Delete question")}</div></form>`).join("") : `<p class="muted">No questions yet.</p>`}</div>`;
+    p.querySelectorAll("form[data-q]").forEach((f) => (f.onsubmit = (e) => { e.preventDefault(); if (!f.reply.value.trim()) return; act({ action: "reply", questionId: f.dataset.q, reply: f.reply.value.trim() }); }));
+    p.querySelectorAll('[data-confirm^="q:"]').forEach((b) => (b.onclick = () => { ui.confirm = ""; act({ action: "deleteQuestion", questionId: b.dataset.confirm.slice(2) }); }));
+  }
+
+  // ---------- Results ----------
+  async function results(p) {
+    const ls = D.learners.filter((l) => inGroup(l)).sort((a, b) => a.name.localeCompare(b.name));
+    if (!ls.some((l) => l.id === ui.learner)) ui.learner = ls[0] ? ls[0].id : "";
+    p.innerHTML = `<div class="card"><label class="field">Learner<select id="who">${ls.map((l) => `<option value="${l.id}" ${l.id === ui.learner ? "selected" : ""}>${esc(l.name)} (${groupLabel(l)})</option>`).join("")}</select></label><div id="res"></div></div>`;
+    p.querySelector("#who").onchange = (e) => { ui.learner = e.target.value; render(); };
+    const box = p.querySelector("#res"); if (!ui.learner) { box.innerHTML = `<p class="muted">No learners in this group.</p>`; return; }
+    const lid = ui.learner, mine = D.answers.filter((a) => a.learnerId === lid), latest = SKPND.latest(mine);
+    const ids = new Set([...mine.map((a) => a.course), ...D.assignments.filter((a) => a.learnerId === lid).map((a) => a.course), ...D.completions.filter((c) => c.learnerId === lid).map((c) => c.course)]);
+    const courses = (await Promise.all([...ids].map(SKPND.loadCourse))).filter(Boolean);
+    if (!courses.length) { box.innerHTML = `<p class="muted">Nothing yet for ${nameOf(lid)}.</p>`; return; }
+    const parts = await Promise.all(courses.map(async (c) => {
+      const comp = D.completions.find((x) => x.learnerId === lid && x.course === c.id && x.module === "*");
+      const ref = comp ? await SKPND.certificateRef(lid, c.id, comp.completed) : "";
+      const mods = c.modules.map((m) => {
+        const done = SKPND.isComplete(D.completions, lid, c.id, m.id);
+        const conf = ["before", "after"].map((ph) => { const x = m.activities.find((y) => y.type === "confidence" && y.phase === ph); const a = x && latest[`${c.id}|${m.id}|${x.id}`]; return a ? `${ph === "before" ? "Before" : "After"}: ${Object.values(a.answer || {}).join(", ")}` : ""; }).filter(Boolean).join(" · ");
+        const rows = m.activities.filter((x) => x.type !== "confidence").map((x) => { const a = latest[`${c.id}|${m.id}|${x.id}`]; return `<tr><td>${SKPND.ragDot(SKPND.answerRag(a))}</td><td>${x.prompt || x.id}</td><td>${a ? (a.status === "waiting" ? "Waiting for feedback" : a.status === "marked" ? { met: "Met", partly: "Partly", "not-yet": "Not yet" }[a.mark] + (a.feedback ? ` · <em>${esc(a.feedback)}</em>` : "") : a.auto === "right" ? "Right" : "Not right") : "Not tried"}</td></tr>`; }).join("");
+        return `<div class="mark-box"><div class="spread"><h3 style="margin:0">${esc(m.title)}</h3>
+            ${done ? `<span class="row"><span class="chip done">✓ Marked complete</span><button type="button" class="small" data-undo="${esc(c.id + "|" + m.id)}">Undo</button></span>` : `<button type="button" class="small primary" data-comp="${esc(c.id + "|" + m.id)}">Mark module complete</button>`}</div>
+          <ul class="outcomes" style="margin-top:8px">${m.outcomes.map((o) => `<li>${SKPND.ragDot(SKPND.outcomeRag(m, o.id, latest, c.id))}<span>${o.text}</span></li>`).join("")}</ul>
+          ${conf ? `<p class="muted small">Confidence (1 to 4 per outcome): ${conf}</p>` : ""}
+          ${rows ? `<details><summary>Activities</summary><table class="data">${rows}</table></details>` : ""}</div>`;
+      }).join("");
+      return `<h2 style="margin-top:18px">${esc(c.title)}</h2>${mods}
+        <div class="mark-box">${comp ? `<p class="good">🎓 Course marked complete on ${fmtDate(comp.completed)}. Certificate reference <strong>${ref}</strong>. ${nameOf(lid)} can download the certificate from their page.</p><button type="button" class="small" data-undo="${esc(c.id + "|*")}">Undo course completion</button>`
+          : `<button type="button" class="primary" data-comp="${esc(c.id + "|*")}">Mark the whole course complete (issues the certificate)</button>`}</div>`;
+    }));
+    box.innerHTML = `<div class="key">${["green", "amber", "red", "none"].map((r) => `<span>${SKPND.ragDot(r)}${SKPND.RAG_LABEL[r]}</span>`).join("")}</div>${parts.join("")}`;
+    box.querySelectorAll("[data-comp]").forEach((b) => (b.onclick = () => { const [c, m] = b.dataset.comp.split("|"); act({ action: "complete", learnerId: lid, course: c, module: m }); }));
+    box.querySelectorAll("[data-undo]").forEach((b) => (b.onclick = () => { const [c, m] = b.dataset.undo.split("|"); act({ action: "complete", learnerId: lid, course: c, module: m, done: false }); }));
+  }
+
+  // ---------- Delete by ----------
+  function deletion(p) {
+    const list = D.learners.filter(inGroup).map((l) => ({ l, d: deleteBy(l) })).sort((a, b) => a.d.date.localeCompare(b.d.date));
+    p.innerHTML = `<div class="card"><h2>Delete by</h2><p>Learner data is deleted ${MONTHS} months after their course ends. Set the course end date with <strong>Edit</strong> on the Learners tab; until then it counts from their last activity. Deleting removes the learner and all their answers, feedback, assignments and questions.</p>
+      ${list.length ? `<div class="table-wrap"><table class="data"><thead><tr><th>Learner</th><th>Group</th><th>Delete by</th><th></th></tr></thead><tbody>${list.map(({ l, d }) => { const n = daysTo(d.date);
+        return `<tr><td><strong>${esc(l.name)}</strong>${l.archived ? ` <span class="chip">Archived</span>` : ""}</td><td>${groupLabel(l)}</td>
+          <td><span class="${n < 0 ? "overdue" : n <= 30 ? "due-soon" : ""}">${fmtDate(d.date)}${n < 0 ? " (overdue)" : n <= 30 ? ` (in ${n} day${n === 1 ? "" : "s"})` : ""}</span><br><span class="muted small">${d.from === "course end" ? `${MONTHS} months after the course ended (${fmtDate(l.courseEnds)})` : `${MONTHS} months after their last activity`}</span></td>
+          <td>${confirmBtn("del:" + l.id, "Delete all data")}</td></tr>`; }).join("")}</tbody></table></div>` : `<p class="muted">No learners.</p>`}</div>`;
+    p.querySelectorAll('[data-confirm^="del:"]').forEach((b) => (b.onclick = () => { ui.confirm = ""; act({ action: "deleteLearner", learnerId: b.dataset.confirm.slice(4) }); }));
+  }
+
+  // ---------- start: saved copy first, then update ----------
+  (async function start() {
+    await SKPND.loadAll();
+    const key = trainerKey();
+    if (!key) return signIn();
+    try { D = JSON.parse(localStorage.getItem(CACHE) || "null"); } catch (e) { D = null; }
+    if (D && Array.isArray(D.learners)) { render(); const at = Number(localStorage.getItem(CACHE + "-at")) || 0; stamp(at ? `Saved copy from ${new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} · updating…` : "Updating…"); }
+    else app.innerHTML = `<p class="muted">Loading…</p>`;
+    await refresh();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden && !busy) refresh(); });
+    // Keep it fresh while it's open (but never while you're typing feedback or a reply).
+    setInterval(() => { const a = document.activeElement; if (!document.hidden && !busy && !(a && /TEXTAREA|INPUT|SELECT/.test(a.tagName)) && !document.querySelector("dialog[open]")) refresh(); }, 120000);
+  })();
+})();
+</script>
+</body>
+</html>

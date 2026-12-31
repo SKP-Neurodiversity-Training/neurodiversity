@@ -57,3 +57,6 @@ Quick checks are marked automatically. Written reflections and scenario answers 
 
 ## How Simon works
 iPad and laptop. Ask one question at a time when a decision is his. Explain updates simply, with steps. Build one feature at a time, and test it before saying it's done.
+
+## Testing
+Before every push: `node --test tests/` (Apps Script against the pretend sheet) and `node tests/e2e.mjs` (the whole site in a browser, against `tools/mock-apps-script.mjs`). Keep `trainer/google-apps-script.js` saying CHANGE-THIS-PASSWORD on line 31.
