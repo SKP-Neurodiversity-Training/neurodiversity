@@ -95,7 +95,7 @@ The site uses a text logo for now. To use a logo image, add it as `shared/logo.p
 Everything is tested against a local pretend Apps Script, which runs the real `trainer/google-apps-script.js` against an in-memory Google Sheet.
 
 ```sh
-node --test tests/           # the Apps Script on its own
+node --test tests/backend.test.mjs   # the Apps Script on its own
 node tests/e2e.mjs           # the whole site in a real browser (needs Playwright and Chrome)
 node tools/mock-apps-script.mjs   # try it yourself: http://localhost:8787/neurodiversity/  (trainer password: test-password)
 TEST_COURSE=1 node tools/mock-apps-script.mjs   # the same, with a test-only course
